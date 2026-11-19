@@ -10,10 +10,8 @@ import (
 	"errors"
 	"regexp"
 	"jprili/chat/server/tsm"
+	"jprili/chat/server/state"
 )
-
-/** Groups map */
-type Groups map[string]([]string)
 
 func main() {
 	listen, err := net.Listen("tcp", ":6666")
@@ -36,16 +34,14 @@ func main() {
 
 func handleConnection(conn net.Conn, nicks *tsm.ThreadSafeMap) {
 	scanner := bufio.NewScanner(conn)
-	groups := make(Groups)
+	status := state.NewState(conn, nicks)
 	defer conn.Close()
 
 	var toProcess string
 	for scanner.Scan() {
 		toProcess = fmt.Sprintf("%s", scanner.Text())
 		log.Print(fmt.Sprintf("%v: %s", conn, toProcess))
-		var result, err = processInput(
-			nicks, &groups, conn, toProcess,
-		)
+		var result, err = processInput(status, toProcess)
 		if err != nil {
 			log.Print(fmt.Sprintf("%v error: %s", conn, err))
 		} else {
@@ -59,12 +55,7 @@ func handleConnection(conn net.Conn, nicks *tsm.ThreadSafeMap) {
 	log.Print(fmt.Sprintf("%v disconnected", conn))
 }
 
-func processInput(
-	nicks *tsm.ThreadSafeMap, 
-	groups *Groups,
-	from net.Conn, 
-	input string,
-) (string, error) {
+func processInput(status *state.State, input string) (string, error) {
 	// trim and split args
 	preProc := strings.Split(strings.TrimSpace(input), " ")
 	// take first arg, take first char, lowercase
@@ -76,9 +67,7 @@ func processInput(
 
 	// process commands
 	var result string
-	result, err = route(
-		command, preProc[1:], from, nicks, groups,
-	)
+	result, err = route(command, preProc[1:], status)
 	if err != nil { 
 	  return fmt.Sprintf("Error: %s", err), err
 	}
@@ -100,32 +89,30 @@ func parse(input []string) (string, error) {
 func route(
 	command string, 
 	args []string,  
-	conn net.Conn,
-	nicks *tsm.ThreadSafeMap,
-	groups *Groups,
+	status *state.State,
 ) (result string, err error) {
 	switch command {
 		case "n":
-			result, err = setNickname(conn, nicks, args)
+			result, err = setNickname(status, args)
 			return
 		case "l":
-			result, err = listNicknames(nicks)
+			result, err = listNicknames(status)
 			return
 	}
 	// check if nickname is set
 	// in order to use the next commands
-	if !isNicknameSet(nicks, conn) {
+	if !status.IsNicknameSet() {
 		return "", errors.New("set nickname first")
 	}
 	switch command {
 		case "g":
-			result, err = setGroup(groups, args)
+			result, err = setGroup(status, args)
 		case "d":
-			result, err = setDefaultGroup(groups, args)
+			result, err = setDefaultGroup(status, args)
 		case "m":
-			result, err = send(conn, groups, nicks, args)
+			result, err = send(status, args)
 		case "b":
-			result, err = broadcast(conn, groups, nicks, args)
+			result, err = broadcast(status, args)
 		default:
 			err = errors.New("command not recognised")
 	}
@@ -152,11 +139,7 @@ func isValidGroupname(name string) bool {
 }
 // endregion 
 
-func setNickname(
-	conn net.Conn,
-	nicks *tsm.ThreadSafeMap, 
-	args []string,
-) (string, error) {
+func setNickname(status *state.State, args []string) (string, error) {
 	if len(args) < 1 {
 		return "", errors.New("no name provided")
 	}
@@ -165,15 +148,16 @@ func setNickname(
 		return "", 
 			errors.New(fmt.Sprintf("invalid nickname %s", toSet))
 	}
-	err := tsm.Set(nicks, toSet, conn)
+	err := tsm.Set(status.Nicks, toSet, status.Conn)
+	status.MyNick = toSet
 	if err != nil {
 		return "", err
 	}
 	return "Nickname set", nil
 }
 
-func listNicknames(nicks *tsm.ThreadSafeMap) (string, error) {
-	m := tsm.GetContents(nicks)
+func listNicknames(status *state.State) (string, error) {
+	m := tsm.GetContents(status.Nicks)
 	ret := make([]string, 0)
 	for key, _ := range m {
 		ret = append(ret, key)
@@ -181,54 +165,46 @@ func listNicknames(nicks *tsm.ThreadSafeMap) (string, error) {
 	return strings.Join(ret, "\n"), nil
 }
 
-func isNicknameSet(nicks *tsm.ThreadSafeMap, conn net.Conn) bool {
-	return tsm.IsValInMap(nicks, conn)
-}
-
-func decomposeRecipients(groups *Groups, recps []string) []string {
+func decomposeRecipients(status *state.State, recps []string) []string { 
 	var ret []string
 	for _, r := range recps {
-		if members, found := (*groups)[r]; 
-			(isValidGroupname(r) || r == "_default") && found {
+		if members, found := status.Groups[r]; 
+			(r == "" || isValidGroupname(r)) && found {
 			for _, m := range members {
-				if !slices.Contains(ret, m) {
+				if m != status.MyNick && !slices.Contains(ret, m) {
 					ret = append(ret, m)
 				}
 			}
-		} else if isValidNickname(r) && !slices.Contains(ret, r) {
+		} else if 
+			r != status.MyNick && isValidNickname(r) && !slices.Contains(ret, r) {
 			ret = append(ret, r)
 		}
 	}
 	return ret
 }
 
-func setGroup(groups *Groups, args []string) (string, error) {
+func setGroup(status *state.State, args []string) (string, error) {
 	if len(args) < 2 {
 		return "", errors.New("argument count must be at least 2")
 	}
 	toSet := args[0]
-	if !isValidGroupname(toSet) && toSet != "_default" {
+	if !isValidGroupname(toSet) && toSet != "" {
 		return "", errors.New(fmt.Sprintf("invalid group name %s", toSet))
 	}
-	members := decomposeRecipients(groups, strings.Split(args[1], ","))
-	(*groups)[toSet] = members
+	members := decomposeRecipients(status, strings.Split(args[1], ","))
+	status.Groups[toSet] = members
 	return fmt.Sprintf("group %s set", toSet), nil
 } 
 
-func setDefaultGroup(groups *Groups, args []string) (string, error) {
+func setDefaultGroup(status *state.State, args []string) (string, error) {
 	if len(args) < 1 {
 		return "", errors.New("missing members")
 	}
-	setGroup(groups, append([]string{"_default"}, args...))
+	setGroup(status, append([]string{""}, args...))
 	return "default group set", nil
 }
 
-func send(
-	conn net.Conn, 
-	groups *Groups, 
-	nicks *tsm.ThreadSafeMap, 
-	args []string,
-) (string, error) {
+func send(status *state.State, args []string) (string, error) {
 	if len(args) < 1 {
 		return "", errors.New("no recipients")
 	}
@@ -236,27 +212,22 @@ func send(
 		return "", errors.New("no message")
 	}
 	recipients := decomposeRecipients(
-		groups, strings.Split(args[0], ","),
+		status, strings.Split(args[0], ","),
 	)
-	n := tsm.GetContents(nicks)
+	n := tsm.GetContents(status.Nicks)
 	for _, r := range recipients {
 		if to, found := n[r]; found {
-			me, _ := tsm.WhoIs(nicks, conn)
+			me, _ := tsm.WhoIs(status.Nicks, status.Conn)
 			fmt.Fprintf(to, "%s: %s\n", me, strings.Join(args[1:], " "))
 		}
 	}
 	return fmt.Sprintf("message sent to %s", args[0]), nil
 }
 
-func broadcast(
-	conn net.Conn, 
-	groups *Groups, 
-	nicks *tsm.ThreadSafeMap, 
-	args []string,
-) (string, error) {
+func broadcast(status *state.State, args []string) (string, error) {
 	if len(args) < 1 {
 		return "", errors.New("no message")
 	}
-	send(conn, groups, nicks, append([]string{"_default"}, args...))
+	send(status, append([]string{""}, args...))
 	return "message broadcasted", nil
 }
