@@ -5,11 +5,14 @@ import (
 	"jprili/chat/server/tsm"
 )
 
+/**
+* state of the proxy
+*/
 type State struct {
-	MyNick string
-	Conn net.Conn
-	Nicks *tsm.ThreadSafeMap
-	Groups map[string]([]string)
+	MyNick string                // current nickname set
+	Conn net.Conn                // connection to client
+	Nicks *tsm.ThreadSafeMap     // nicknames (see tsm)
+	Groups map[string]([]string) // list of current groups
 }
 
 func NewState(conn net.Conn, nicks *tsm.ThreadSafeMap) *State {

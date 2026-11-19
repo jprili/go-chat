@@ -6,9 +6,12 @@ import (
 	"errors"
 )
 
+/**
+* a concurrent safe map
+*/
 type ThreadSafeMap struct {
-	contents map[string]net.Conn
-	mutex    sync.Mutex
+	contents map[string]net.Conn // kv pairs: nickname -> connection
+	mutex    sync.Mutex          // mutex lock for the map
 }
 
 func NewThreadSafeMap() *ThreadSafeMap {
