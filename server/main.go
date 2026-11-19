@@ -119,7 +119,7 @@ func route(
 	return
 }
 
-// region NAME VALIDATION
+// region HELPERS
 func isValidNameLength(name string) bool {
 	return len(name) <= 20
 }
@@ -137,8 +137,27 @@ func isValidGroupname(name string) bool {
 	)
 	return isValidNameLength(name) && ret
 }
+
+func decomposeRecipients(status *state.State, recps []string) []string { 
+	var ret []string
+	for _, r := range recps {
+		if members, found := status.Groups[r]; 
+			(r == "" || isValidGroupname(r)) && found {
+			for _, m := range members {
+				if m != status.MyNick && !slices.Contains(ret, m) {
+					ret = append(ret, m)
+				}
+			}
+		} else if 
+			r != status.MyNick && isValidNickname(r) && !slices.Contains(ret, r) {
+			ret = append(ret, r)
+		}
+	}
+	return ret
+}
 // endregion 
 
+// region HANDLERS
 func setNickname(status *state.State, args []string) (string, error) {
 	if len(args) < 1 {
 		return "", errors.New("no name provided")
@@ -163,24 +182,6 @@ func listNicknames(status *state.State) (string, error) {
 		ret = append(ret, key)
 	}
 	return strings.Join(ret, "\n"), nil
-}
-
-func decomposeRecipients(status *state.State, recps []string) []string { 
-	var ret []string
-	for _, r := range recps {
-		if members, found := status.Groups[r]; 
-			(r == "" || isValidGroupname(r)) && found {
-			for _, m := range members {
-				if m != status.MyNick && !slices.Contains(ret, m) {
-					ret = append(ret, m)
-				}
-			}
-		} else if 
-			r != status.MyNick && isValidNickname(r) && !slices.Contains(ret, r) {
-			ret = append(ret, r)
-		}
-	}
-	return ret
 }
 
 func setGroup(status *state.State, args []string) (string, error) {
@@ -231,3 +232,4 @@ func broadcast(status *state.State, args []string) (string, error) {
 	send(status, append([]string{""}, args...))
 	return "message broadcasted", nil
 }
+// endregion
